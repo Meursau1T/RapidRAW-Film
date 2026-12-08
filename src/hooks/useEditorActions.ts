@@ -18,6 +18,7 @@ import {
   COPYABLE_ADJUSTMENT_KEYS,
   PasteMode,
   getActiveTools,
+  getDefaultFilmSimulation,
   mergeActiveTools,
   normalizeLoadedAdjustments,
   setToolActive,
@@ -128,7 +129,8 @@ export const reloadAdjustmentsForPaths = async (paths: string[]) => {
   if (selectedImage && paths.includes(selectedImage.path)) {
     const meta: any = await invoke(Invokes.LoadMetadata, { path: selectedImage.path });
     if (meta.adjustments && !meta.adjustments.is_null) {
-      const normalized = normalizeLoadedAdjustments(meta.adjustments);
+      const filmEnabledByDefault = useSettingsStore.getState().appSettings?.defaultFilmSimulationEnabled;
+      const normalized = normalizeLoadedAdjustments(meta.adjustments, filmEnabledByDefault);
       setEditor({ adjustments: normalized });
       resetHistory(normalized);
     }
@@ -334,10 +336,15 @@ export function useEditorActions() {
 
       invoke(Invokes.ResetAdjustmentsForPaths, { paths: pathsToReset })
         .then(() => {
+          const filmEnabledByDefault = useSettingsStore.getState().appSettings?.defaultFilmSimulationEnabled;
+          const freshAdjustments = {
+            ...INITIAL_ADJUSTMENTS,
+            filmSimulation: getDefaultFilmSimulation(filmEnabledByDefault),
+          };
           if (libraryActivePath && pathsToReset.includes(libraryActivePath))
-            setLibrary({ libraryActiveAdjustments: { ...INITIAL_ADJUSTMENTS } });
+            setLibrary({ libraryActiveAdjustments: { ...freshAdjustments } });
           if (selectedImage && pathsToReset.includes(selectedImage.path)) {
-            const resetData = { ...INITIAL_ADJUSTMENTS, aiPatches: [] };
+            const resetData = { ...freshAdjustments, aiPatches: [] };
             resetHistory(resetData);
             setEditor({ adjustments: resetData });
           }

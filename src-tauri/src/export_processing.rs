@@ -1065,7 +1065,7 @@ impl Drop for ExportTaskGuard {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn process_image_for_export_pipeline(
+pub(crate) fn process_image_for_export_pipeline(
     path: &str,
     base_image: &DynamicImage,
     js_adjustments: &Value,
@@ -1112,6 +1112,11 @@ fn process_image_for_export_pipeline(
     let mut all_adjustments =
         get_all_adjustments_from_json(js_adjustments, is_raw, as_shot(path), render);
     all_adjustments.global.show_clipping = 0;
+    if output_precision == RenderOutputPrecision::LinearFloat {
+        // Film hand-off: the shader stores the scene-referred linear
+        // composite and skips the display transform.
+        all_adjustments.global.output_linear = 1;
+    }
 
     let lut_path = js_adjustments["lutPath"].as_str();
     let lut = lut_path.and_then(|p| get_or_load_lut(state, p).ok());

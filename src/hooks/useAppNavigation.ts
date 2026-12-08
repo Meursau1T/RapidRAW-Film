@@ -9,7 +9,7 @@ import { useUIStore } from '../store/useUIStore';
 import { useProcessStore } from '../store/useProcessStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { Invokes, LibraryViewMode, ImageFile } from '../components/ui/AppProperties';
-import { INITIAL_ADJUSTMENTS, normalizeLoadedAdjustments } from '../utils/adjustments';
+import { INITIAL_ADJUSTMENTS, getDefaultFilmSimulation, normalizeLoadedAdjustments } from '../utils/adjustments';
 import { globalImageCache } from '../utils/ImageLRUCache';
 import { debouncedSave, debouncedSetHistory } from './useEditorActions';
 import { clearLibrarySelection } from './useLibraryActions';
@@ -274,11 +274,15 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
         invoke(Invokes.LoadMetadata, { path })
           .then((metadata: any) => {
             if (selectedImagePathRef.current !== path) return;
+            const filmEnabledByDefault = useSettingsStore.getState().appSettings?.defaultFilmSimulationEnabled;
             let freshAdjustments: any;
             if (metadata.adjustments && !metadata.adjustments.is_null) {
-              freshAdjustments = normalizeLoadedAdjustments(metadata.adjustments);
+              freshAdjustments = normalizeLoadedAdjustments(metadata.adjustments, filmEnabledByDefault);
             } else {
-              freshAdjustments = { ...INITIAL_ADJUSTMENTS };
+              freshAdjustments = {
+                ...INITIAL_ADJUSTMENTS,
+                filmSimulation: getDefaultFilmSimulation(filmEnabledByDefault),
+              };
             }
             if (!isSliderDragging && JSON.stringify(cached.adjustments) !== JSON.stringify(freshAdjustments)) {
               setEditor({ adjustments: freshAdjustments });
@@ -412,8 +416,13 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
           debouncedSave.flush();
           debouncedSetHistory.cancel();
           setEditor({ selectedImage: null, finalPreviewUrl: null, uncroppedAdjustedPreviewUrl: null, histogram: null });
-          setEditor({ adjustments: INITIAL_ADJUSTMENTS });
-          resetHistory(INITIAL_ADJUSTMENTS);
+          const filmEnabledByDefault = useSettingsStore.getState().appSettings?.defaultFilmSimulationEnabled;
+          const freshAdjustments = {
+            ...INITIAL_ADJUSTMENTS,
+            filmSimulation: getDefaultFilmSimulation(filmEnabledByDefault),
+          };
+          setEditor({ adjustments: freshAdjustments });
+          resetHistory(freshAdjustments);
           useEditorStore.getState().patchesSentToBackend.clear();
         }
 

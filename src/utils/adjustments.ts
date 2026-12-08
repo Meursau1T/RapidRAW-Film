@@ -295,6 +295,17 @@ export const INITIAL_FILM_SIMULATION: FilmSimulationSettings = {
   params: {},
 };
 
+/**
+ * Film-simulation defaults for images that carry no explicit film state of
+ * their own. `filmEnabledByDefault` is the user's
+ * `defaultFilmSimulationEnabled` preference; when omitted, the historical
+ * default (enabled) applies.
+ */
+export const getDefaultFilmSimulation = (filmEnabledByDefault?: boolean): FilmSimulationSettings => ({
+  ...INITIAL_FILM_SIMULATION,
+  enabled: filmEnabledByDefault ?? INITIAL_FILM_SIMULATION.enabled,
+});
+
 export interface Adjustments {
   activeTools: ActiveTools;
   [index: string]: any;
@@ -746,9 +757,12 @@ export type CropGeometry = Pick<Adjustments, (typeof CROP_GEOMETRY_KEYS)[number]
 export const pickCropGeometry = (adjustments: Adjustments): CropGeometry =>
   Object.fromEntries(CROP_GEOMETRY_KEYS.map((key) => [key, structuredClone(adjustments[key])])) as CropGeometry;
 
-export const normalizeLoadedAdjustments = (loadedAdjustments: Adjustments): any => {
+export const normalizeLoadedAdjustments = (loadedAdjustments: Adjustments, filmEnabledByDefault?: boolean): any => {
   if (!loadedAdjustments) {
-    return INITIAL_ADJUSTMENTS;
+    return {
+      ...INITIAL_ADJUSTMENTS,
+      filmSimulation: getDefaultFilmSimulation(filmEnabledByDefault),
+    };
   }
 
   const normalizeSubMasks = (subMasks: any[]) => {
@@ -803,6 +817,12 @@ export const normalizeLoadedAdjustments = (loadedAdjustments: Adjustments): any 
   return {
     ...INITIAL_ADJUSTMENTS,
     ...loadedAdjustments,
+    // An explicit film state from the sidecar always wins; when it is absent
+    // (or lacks `enabled`), fall back to the user's default preference.
+    filmSimulation: {
+      ...getDefaultFilmSimulation(filmEnabledByDefault),
+      ...(loadedAdjustments.filmSimulation || {}),
+    },
     guidedPerspective: {
       enabled: loadedAdjustments.guidedPerspective?.enabled ?? false,
       lines: (() => {

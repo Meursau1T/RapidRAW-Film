@@ -159,9 +159,21 @@ pub fn is_default_adjustments(adjustments: &Value) -> bool {
         return false;
     }
 
+    // The film-simulation neutral state depends on the user's
+    // `defaultFilmSimulationEnabled` preference, so compare against the
+    // JSON default with `enabled` replaced by that preference.
+    let film_enabled_by_default = crate::app_settings::cached_default_film_simulation_enabled();
+
     map.iter().all(|(key, value)| match key.as_str() {
         BASELINE_EXPOSURE_KEY => true,
         "activeTools" => is_null_or_all_true(value),
+        "filmSimulation" => defaults.get(key).is_some_and(|default| {
+            let mut effective = default.clone();
+            if let Some(obj) = effective.as_object_mut() {
+                obj.insert("enabled".to_string(), Value::Bool(film_enabled_by_default));
+            }
+            json_values_equal(value, &effective)
+        }),
         _ => defaults
             .get(key)
             .is_some_and(|default| json_values_equal(value, default)),
@@ -1503,7 +1515,9 @@ pub struct GlobalAdjustments {
     pub chromatic_aberration_blue_yellow: f32,
     pub show_clipping: u32,
     pub is_raw_image: u32,
-    _pad_ca1: f32,
+    /// 1: store the scene-referred linear composite without the display
+    /// transform (film hand-off to EXR). Mirrors `output_linear` in WGSL.
+    pub output_linear: u32,
 
     pub has_lut: u32,
     pub lut_intensity: f32,
@@ -2540,7 +2554,7 @@ fn get_global_adjustments_from_json(
             0
         },
         is_raw_image: if is_raw { 1 } else { 0 },
-        _pad_ca1: 0.0,
+        output_linear: 0,
 
         has_lut,
         lut_intensity,

@@ -82,7 +82,9 @@ struct GlobalAdjustments {
     chromatic_aberration_blue_yellow: f32,
     show_clipping: u32,
     is_raw_image: u32,
-    _pad_ca1: f32,
+    // 1u: store composite_rgb_linear unclamped/unencoded (film hand-off to
+    // EXR) and skip the whole display transform (tonemap/LUT/curves/grain).
+    output_linear: u32,
 
     has_lut: u32,
     lut_intensity: f32,
@@ -2118,6 +2120,15 @@ fn main(
         } else {
             composite_rgb_linear = mix(composite_rgb_linear, vec3<f32>(1.0), v_amount * vignette_mask);
         }
+    }
+
+    if (adjustments.global.output_linear == 1u) {
+        // Film hand-off: keep the scene-referred linear composite with full
+        // highlight headroom (f16 tile → EXR). Clamp only to the f16 range
+        // so the rgba16float store cannot produce infinities.
+        let linear_clamped = clamp(composite_rgb_linear, vec3<f32>(-65504.0), vec3<f32>(65504.0));
+        textureStore(output_texture, id.xy, vec4<f32>(linear_clamped, original_alpha));
+        return;
     }
 
     var default_tonemapped: vec3<f32>;

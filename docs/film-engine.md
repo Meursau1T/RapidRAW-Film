@@ -51,8 +51,13 @@ when `adjustments.filmSimulation.enabled`:
 
 1. CPU mirror of the GPU transform chain (`apply_transform_cpu`: warp →
    working fit → frame → output fit, effects excluded)
-2. WB multiply using the shader-path matrices (`wb_log_gain_*` + LMS matrices)
-3. spektrafilm `Pipeline` (cached by full params hash) on a `WgpuBackend`
+2. Input linearization: non-RAW sources (TIFF/JPEG/PNG…) are stored
+   gamma-encoded, so the sRGB EOTF is undone on the CPU (`is_raw_image == 0`
+   branch, mirroring the classic shader's `srgb_to_linear`). RAW decodes are
+   linear already. Assumes sRGB for non-RAW files — a linear-gamma TIFF from
+   an external tool would be double-darkened.
+3. WB multiply using the shader-path matrices (`wb_log_gain_*` + LMS matrices)
+4. spektrafilm `Pipeline` (cached by full params hash) on a `WgpuBackend`
    **sharing RapidRAW's wgpu device** (`WgpuBackend::from_device`)
 4. Oversized renders (single image buffer > `max_storage_buffer_binding_size`,
    e.g. llvmpipe/weak iGPUs at full res) divert to the staged CPU path —
@@ -73,6 +78,47 @@ when `adjustments.filmSimulation.enabled`:
 - The classic Adjustments panel shows a "film engine active" notice.
 - Copy/paste & presets: `film` section = `filmSimulation` key.
 - "Show original" compare never routes through the engine.
+
+## One-way workflow: classic edit → film print
+
+The classic and film pipelines never mix on the same image (film mode
+bypasses the classic stack), but they compose through a file hand-off. The
+one-click form: **Film panel → "Create film copy from current edit"**
+(`create_film_copy` command):
+
+1. The current classic edit renders through the normal export pipeline with
+   `global.output_linear = 1`: the shader stores the **scene-referred linear
+   composite unclamped** (pre tonemap/encode/curves/grain) into the f16
+   high-precision tile, which is read back and widened to f32.
+2. The result is written next to the source as `<stem>.film.exr` (f16, ZIP)
+   with a sidecar marking it `filmSimulation.enabled = true`, then the UI
+   refreshes the folder and opens the copy — the film chain starts from
+   essentially RAW-grade linear data, with full highlight headroom.
+
+What carries over into the EXR: exposure, white balance, tone sliders, HSL,
+color grading/calibration, masks, geometry, and the scene-linear effects
+(relight/fog/flare…). What intentionally does **not** (they are part of the
+display transform the film engine replaces): the tone mapper, brightness,
+curves, monochrome toning, LUTs, and grain.
+
+Input normalization: EXR/Radiance-HDR files are linear on disk; the loader
+re-encodes them with the sRGB EOTF into f32 (`apply_linear_to_srgb`, no
+clamping — highlights >1 survive), so every non-RAW file in the app shares
+one "pseudo-sRGB" contract and both render paths undo it exactly (classic
+shader's `is_raw==0` branch; the film path's `apply_srgb_to_linear`).
+
+The manual fallback still works: export a **16-bit TIFF** and re-import it
+(TIFF is a regular library format; gamma-encoded files are linearized before
+the engine).
+
+Caveats, inherent to any one-way hand-off:
+
+- Whatever is baked into the intermediate stays baked; further classic edits
+  go to a new copy.
+- The copy gets its own `.rrdata`, so film settings never leak back into the
+  original's classic edit (the "one-way" guarantee).
+- A linear-gamma TIFF from an *external* tool would be double-darkened
+  (RapidRAW's own exports and EXR hand-offs are unaffected).
 
 ## Data & licensing
 

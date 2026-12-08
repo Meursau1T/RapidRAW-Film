@@ -513,6 +513,10 @@ pub fn default_compensate_highlight_preservation() -> bool {
     true
 }
 
+pub fn default_film_simulation_enabled() -> bool {
+    true
+}
+
 pub fn default_ai_gpu_acceleration() -> bool {
     true
 }
@@ -671,6 +675,8 @@ pub struct AppSettings {
     pub default_raw_tonemapper: Option<String>,
     #[serde(default)]
     pub default_non_raw_tonemapper: Option<String>,
+    #[serde(default = "default_film_simulation_enabled")]
+    pub default_film_simulation_enabled: bool,
     #[serde(default)]
     pub enable_focus_mode: Option<bool>,
     #[serde(default)]
@@ -843,6 +849,7 @@ impl Default for AppSettings {
             tonemapper_override_enabled: Some(false),
             default_raw_tonemapper: Some("agx".to_string()),
             default_non_raw_tonemapper: Some("basic".to_string()),
+            default_film_simulation_enabled: default_film_simulation_enabled(),
             enable_focus_mode: Some(false),
             enable_tool_focus_mode: Some(false),
             hide_collapsed_panels: Some(false),
@@ -892,6 +899,16 @@ static SETTINGS_CACHE: LazyLock<Mutex<Option<AppSettings>>> = LazyLock::new(|| M
 
 fn settings_cache() -> std::sync::MutexGuard<'static, Option<AppSettings>> {
     SETTINGS_CACHE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether images without an explicit film-simulation choice should start
+/// with film simulation enabled, per the cached settings. Falls back to the
+/// historical default (`true`) until settings have been loaded.
+pub fn cached_default_film_simulation_enabled() -> bool {
+    settings_cache()
+        .as_ref()
+        .map(|s| s.default_film_simulation_enabled)
+        .unwrap_or_else(default_film_simulation_enabled)
 }
 
 #[tauri::command]

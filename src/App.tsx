@@ -756,7 +756,7 @@ function App() {
             />
           );
         case Panel.Film:
-          return <FilmPanel />;
+          return <FilmPanel onLibraryRefresh={handleLibraryRefresh} onImageSelect={handleImageSelect} />;
         case Panel.Adjustments:
           return <Controls />;
         case Panel.Metadata:
@@ -794,6 +794,8 @@ function App() {
       appSettings,
       handleSettingsChange,
       rootPaths,
+      handleLibraryRefresh,
+      handleImageSelect,
     ],
   );
 

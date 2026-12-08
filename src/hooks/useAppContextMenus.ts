@@ -76,6 +76,7 @@ import {
   Color,
   COLOR_LABELS,
   getAiDenoiseEnablePatch,
+  getDefaultFilmSimulation,
   INITIAL_ADJUSTMENTS,
 } from '../utils/adjustments';
 import TaggingSubMenu from '../context/TaggingSubMenu';
@@ -478,11 +479,14 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
               icon: Check,
               isDestructive: true,
               onClick: () => {
-                resetHistory({
+                const filmEnabledByDefault = useSettingsStore.getState().appSettings?.defaultFilmSimulationEnabled;
+                const resetData = {
                   ...INITIAL_ADJUSTMENTS,
+                  filmSimulation: getDefaultFilmSimulation(filmEnabledByDefault),
                   aiPatches: [],
-                });
-                setEditor({ adjustments: { ...INITIAL_ADJUSTMENTS, aiPatches: [] } });
+                };
+                resetHistory(resetData);
+                setEditor({ adjustments: resetData });
               },
             },
           ],

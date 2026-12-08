@@ -2806,6 +2806,7 @@ pub fn run() {
             lut_processing::load_and_parse_lut,
             lut_processing::list_luts,
             film_render::list_film_profiles,
+            film_render::create_film_copy,
             lut_processing::import_luts,
             lut_processing::remove_lut,
             lut_processing::generate_lut_previews,

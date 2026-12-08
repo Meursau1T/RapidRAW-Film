@@ -483,6 +483,17 @@ pub fn render_film_frame(
         );
     }
 
+    // 1b. Non-RAW sources (TIFF/JPEG/PNG…) are stored gamma-encoded, while
+    //     the engine contract is linear sRGB — undo the transfer function,
+    //     the same srgb_to_linear the classic shader applies when
+    //     is_raw == 0. This is what makes the classic-edit → 16-bit TIFF →
+    //     film-print round trip (one-way workflow) colorimetrically sound.
+    let warped = if request.adjustments.global.is_raw_image == 0 {
+        crate::image_processing::apply_srgb_to_linear(warped)
+    } else {
+        warped
+    };
+
     // 2. Linear RGB buffer + white balance (same math as the shader path).
     let mut img = to_image_buf(&warped);
     let wb = wb_matrix(request);
@@ -647,6 +658,162 @@ pub fn list_film_profiles(app_handle: tauri::AppHandle) -> Result<Value, String>
     films.sort_by(|a, b| a.label.cmp(&b.label));
     papers.sort_by(|a, b| a.label.cmp(&b.label));
     Ok(serde_json::json!({ "films": films, "papers": papers }))
+}
+
+// ── Film hand-off ("create film copy") ─────────────────────────────
+//
+// One-way bridge from the classic pipeline to the film chain: render the
+// current classic edit to a scene-referred **linear** EXR (the shader stores
+// its pre-display-transform composite via `global.output_linear`), write it
+// next to the source as `<stem>.film.exr`, and mark the copy film-enabled so
+// opening it drops straight into the film chain. Compared to a 16-bit sRGB
+// TIFF this keeps the full highlight headroom (unclamped f16) and avoids the
+// gamma/quantization round trip — the closest the film engine can get to
+// "editing the RAW" short of running the classic stack scene-referred.
+
+#[tauri::command]
+pub async fn create_film_copy(
+    path: String,
+    current_edit_adjustments: Option<Value>,
+    app_handle: tauri::AppHandle,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        create_film_copy_blocking(path, current_edit_adjustments, app_handle)
+    })
+    .await
+    .map_err(|e| format!("Film copy task failed: {}", e))?
+}
+
+fn create_film_copy_blocking(
+    path: String,
+    current_edit_adjustments: Option<Value>,
+    app_handle: tauri::AppHandle,
+) -> Result<String, String> {
+    use crate::export_processing::process_image_for_export_pipeline;
+    use crate::gpu_processing::{get_or_init_gpu_context, RenderOutputPrecision};
+    use exr::prelude::WritableImage as _;
+
+    let state = app_handle.state::<AppState>();
+    let (source_path, sidecar_path) = crate::file_management::parse_virtual_path(&path);
+    let source_path_str = source_path.to_string_lossy().to_string();
+
+    // Prefer the live editor adjustments over the sidecar (same rule as
+    // export), then force the classic pipeline: the intermediate must not
+    // itself be a film render.
+    let mut js_adjustments = current_edit_adjustments
+        .unwrap_or_else(|| crate::exif_processing::load_sidecar(&sidecar_path).adjustments);
+    if !js_adjustments.is_object() {
+        js_adjustments = serde_json::json!({});
+    }
+    if let Some(obj) = js_adjustments.as_object_mut() {
+        obj.remove("filmSimulation");
+        obj.remove("showClipping");
+    }
+    crate::adjustment_utils::hydrate_adjustments(&state, &mut js_adjustments);
+
+    let is_raw = crate::formats::is_raw_file(&source_path_str);
+    let settings = crate::app_settings::load_settings(app_handle.clone()).unwrap_or_default();
+
+    // Same source preference as export: reuse the already-decoded editor
+    // image when the copy targets the open image.
+    let loaded_image = state
+        .original_image
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .filter(|loaded| {
+            crate::file_management::parse_virtual_path(&loaded.path).0
+                == crate::file_management::parse_virtual_path(&source_path_str).0
+        });
+
+    let base_image: std::borrow::Cow<DynamicImage> = if let Some(loaded) = &loaded_image {
+        crate::image_loader::prepare_base_image_cow(&loaded.image, &loaded.path, &js_adjustments)
+            .map_err(|e| format!("Failed to composite AI patches: {}", e))?
+    } else {
+        let bytes = std::fs::read(&source_path).map_err(|e| e.to_string())?;
+        std::borrow::Cow::Owned(
+            crate::image_loader::load_and_composite(
+                &bytes,
+                &source_path_str,
+                &js_adjustments,
+                false,
+                &settings,
+                None,
+            )
+            .map_err(|e| format!("Failed to load source image: {}", e))?,
+        )
+    };
+
+    let context = get_or_init_gpu_context(&state, &app_handle)?;
+    let rendered = process_image_for_export_pipeline(
+        &source_path_str,
+        &base_image,
+        &js_adjustments,
+        &context,
+        &state,
+        is_raw,
+        "film_handoff",
+        &app_handle,
+        RenderOutputPrecision::LinearFloat,
+    )?;
+
+    let rgba = rendered.to_rgba32f();
+    let (width, height) = (rgba.width(), rgba.height());
+    let pixels = rgba.into_raw();
+    let exr_image = exr::image::Image::from_encoded_channels(
+        (width as usize, height as usize),
+        // PIZ: lossless, and on photographic f16 content both smaller and
+        // faster than ZIP (measured ~10% smaller than ZIP16 at 24 MP).
+        exr::image::Encoding::SMALL_FAST_LOSSLESS,
+        exr::image::SpecificChannels::rgb(|pixel: exr::math::Vec2<usize>| {
+            let index =
+                pixel.flat_index_for_size(exr::math::Vec2(width as usize, height as usize)) * 4;
+            (
+                half::f16::from_f32(pixels[index]),
+                half::f16::from_f32(pixels[index + 1]),
+                half::f16::from_f32(pixels[index + 2]),
+            )
+        }),
+    );
+
+    let dir = source_path
+        .parent()
+        .ok_or_else(|| "Could not determine parent directory.".to_string())?;
+    let stem = source_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image");
+    let target = crate::lut_processing::unique_destination(dir, &format!("{}.film", stem), "exr");
+    exr_image
+        .write()
+        .to_file(&target)
+        .map_err(|e| format!("Failed to write EXR: {:?}", e))?;
+
+    // Mark the copy film-enabled up front so the first open goes straight
+    // into the film chain (the app default already enables film mode for new
+    // files; this keeps that contract explicit).
+    let target_str = target.to_string_lossy().to_string();
+    let (_, film_sidecar) = crate::file_management::parse_virtual_path(&target_str);
+    crate::exif_processing::update_sidecar(&film_sidecar, &target, |meta| {
+        meta.adjustments = serde_json::json!({
+            "filmSimulation": {
+                "enabled": true,
+                "filmStock": "kodak_portra_400",
+                "printPaper": "",
+                "params": {},
+            }
+        });
+    })
+    .map_err(|e| format!("Failed to write film sidecar: {}", e))?;
+
+    log::info!(
+        "Film copy of '{}' written to '{}' ({}x{})",
+        source_path_str,
+        target_str,
+        width,
+        height
+    );
+    Ok(target_str)
 }
 
 #[cfg(test)]

@@ -2373,6 +2373,20 @@ export default function SettingsPanel({
                         />
                       </SettingItem>
 
+                      <SettingItem
+                        label={t('settings.processing.preprocessing.filmSimulation')}
+                        description={t('settings.processing.preprocessing.filmSimulationDesc')}
+                      >
+                        <Switch
+                          checked={appSettings?.defaultFilmSimulationEnabled ?? true}
+                          id="film-simulation-default-toggle"
+                          label={t('settings.processing.preprocessing.enableFilmSimulation')}
+                          onChange={(checked) =>
+                            onSettingsChange({ ...appSettings, defaultFilmSimulationEnabled: checked })
+                          }
+                        />
+                      </SettingItem>
+
                       <div className="space-y-4">
                         <SettingItem
                           label={t('settings.processing.preprocessing.tonemapperOverride')}

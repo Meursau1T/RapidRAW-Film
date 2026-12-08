@@ -404,6 +404,7 @@ pub fn load_image_with_orientation(
     let mut reader = ImageReader::new(cursor.clone())
         .with_guessed_format()
         .context("Failed to guess image format")?;
+    let format = reader.format();
 
     reader.no_limits();
 
@@ -429,7 +430,23 @@ pub fn load_image_with_orientation(
         }
     };
 
-    Ok(DynamicImage::ImageRgb32F(oriented_image.to_rgb32f()))
+    let mut f32_image = oriented_image.to_rgb32f();
+    if matches!(
+        format,
+        Some(image::ImageFormat::OpenExr) | Some(image::ImageFormat::Hdr)
+    ) {
+        // EXR/Radiance HDR carry scene-referred linear light. Normalize to
+        // the app's pseudo-sRGB encoding for non-RAW files so both the
+        // classic shader (its is_raw==0 branch) and the film engine undo
+        // the same EOTF — a lossless round trip in f32, with >1 highlights
+        // preserved. This is what the film hand-off's linear EXR relies on.
+        f32_image = crate::image_processing::apply_linear_to_srgb(
+            DynamicImage::ImageRgb32F(f32_image),
+        )
+        .into_rgb32f();
+    }
+
+    Ok(DynamicImage::ImageRgb32F(f32_image))
 }
 
 fn composite_patches_cow<'a>(

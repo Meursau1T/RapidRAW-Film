@@ -63,6 +63,9 @@ image_hasher = "3.1.1"
 regex = "1.13.1"
 memmap2 = "0.9.11"
 half = { version = "2.7.1", features = ["bytemuck"] }
+# Direct edge on the EXR writer (already in the tree via the `image` crate):
+# the film hand-off writes f16/ZIP scene-linear intermediates with it.
+exr = "1.74"
 glam = "0.33.5"
 quick-xml = { version = "0.41", features = ["serialize"] }
 fuzzy-matcher = "0.3.7"

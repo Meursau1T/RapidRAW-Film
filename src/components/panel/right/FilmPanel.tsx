@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
+import { toast } from 'react-toastify';
 import clsx from 'clsx';
 import { RotateCcw } from 'lucide-react';
 
 import { useEditorStore } from '../../../store/useEditorStore';
-import { useEditorActions } from '../../../hooks/useEditorActions';
+import { debouncedSave, useEditorActions } from '../../../hooks/useEditorActions';
 import { FilmSimulationSettings } from '../../../utils/adjustments';
+import Button from '../../ui/Button';
 import CollapsibleSection from '../../ui/CollapsibleSection';
 import Dropdown from '../../ui/Dropdown';
 import Slider, { SliderChangeEvent } from '../../ui/Slider';
 import Switch from '../../ui/Switch';
 import Text from '../../ui/Text';
+import { Invokes } from '../../ui/AppProperties';
 import { TextVariants, TextWeights } from '../../../types/typography';
 
 interface ProfileEntry {
@@ -1067,7 +1070,12 @@ function deletePath(obj: Record<string, unknown>, path: string): Record<string, 
 
 const sliderValue = (e: SliderChangeEvent): number => Number(e.target.value);
 
-export default function FilmPanel() {
+interface FilmPanelProps {
+  onLibraryRefresh?: () => Promise<void>;
+  onImageSelect?: (path: string) => void;
+}
+
+export default function FilmPanel({ onLibraryRefresh, onImageSelect }: FilmPanelProps) {
   const { t } = useTranslation();
   const adjustments = useEditorStore((s) => s.adjustments);
   const selectedImage = useEditorStore((s) => s.selectedImage);
@@ -1076,6 +1084,7 @@ export default function FilmPanel() {
   const [films, setFilms] = useState<ProfileEntry[]>([]);
   const [papers, setPapers] = useState<ProfileEntry[]>([]);
   const [activeTab, setActiveTab] = useState<TabId>('main');
+  const [creatingCopy, setCreatingCopy] = useState(false);
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     exposure: true,
   });
@@ -1101,6 +1110,35 @@ export default function FilmPanel() {
     },
     [setAdjustments],
   );
+
+  // One-way hand-off: render the current classic edit to a scene-referred
+  // linear EXR and open the copy with the film engine enabled. Hidden while
+  // film mode is already on (the copy would render the same thing).
+  const handleCreateFilmCopy = useCallback(async () => {
+    if (!selectedImage || creatingCopy) {
+      return;
+    }
+    setCreatingCopy(true);
+    debouncedSave.flush();
+    const toastId = toast.info(t('editor.film.createCopyWorking'), {
+      autoClose: false,
+      closeOnClick: false,
+    });
+    try {
+      const newPath = await invoke<string>(Invokes.CreateFilmCopy, {
+        path: selectedImage.path,
+        currentEditAdjustments: adjustments,
+      });
+      toast.dismiss(toastId);
+      await onLibraryRefresh?.();
+      onImageSelect?.(newPath);
+    } catch (err) {
+      toast.dismiss(toastId);
+      toast.error(t('editor.film.createCopyFailed', { err: String(err) }));
+    } finally {
+      setCreatingCopy(false);
+    }
+  }, [selectedImage, creatingCopy, adjustments, onLibraryRefresh, onImageSelect, t]);
 
   const updateParam = useCallback(
     (path: string, value: unknown) => {
@@ -1300,6 +1338,17 @@ export default function FilmPanel() {
     <div className="flex flex-col h-full">
       <div className="grow overflow-y-scroll p-3 flex flex-col gap-3">
         <Switch checked={fs.enabled} label={t('editor.film.enable')} onChange={(v) => update({ enabled: v })} />
+
+        {!fs.enabled && (
+          <div className="flex flex-col gap-1.5">
+            <Button onClick={handleCreateFilmCopy} disabled={creatingCopy}>
+              {t('editor.film.createCopy')}
+            </Button>
+            <Text variant={TextVariants.label} className="text-text-secondary">
+              {t('editor.film.createCopyHint')}
+            </Text>
+          </div>
+        )}
 
         <div className={clsx('flex flex-col gap-3', !fs.enabled && 'opacity-50 pointer-events-none')}>
           <div className="flex bg-surface rounded-lg p-1 gap-1 sticky top-0 z-10">

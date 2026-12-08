@@ -30,6 +30,9 @@ pub enum RenderOutputPrecision {
     #[default]
     EightBit,
     SixteenBit,
+    /// Scene-referred linear f16 readback, converted to unclamped f32 RGBA
+    /// (film hand-off to EXR). Requires `global.output_linear == 1`.
+    LinearFloat,
 }
 
 pub struct RenderRequest<'a> {
@@ -2830,13 +2833,20 @@ impl GpuProcessor {
         let scale = (width.min(height) as f32) / 1080.0;
         const MAX_MASK_BINDINGS: u32 = 1;
 
-        if output_precision == RenderOutputPrecision::SixteenBit && output_to_display {
+        if matches!(
+            output_precision,
+            RenderOutputPrecision::SixteenBit | RenderOutputPrecision::LinearFloat
+        ) && output_to_display
+        {
             return Err(
                 "High-precision GPU output is only supported for CPU-readback renders.".to_string(),
             );
         }
 
-        let high_precision_tile = if output_precision == RenderOutputPrecision::SixteenBit {
+        let high_precision_tile = if matches!(
+            output_precision,
+            RenderOutputPrecision::SixteenBit | RenderOutputPrecision::LinearFloat
+        ) {
             Some(self.high_precision_tile())
         } else {
             None
@@ -2993,7 +3003,11 @@ impl GpuProcessor {
         };
         let mut final_pixels = match output_precision {
             RenderOutputPrecision::EightBit => RenderedPixels::U8(vec![0u8; output_len]),
-            RenderOutputPrecision::SixteenBit => RenderedPixels::U16(vec![0u16; output_len]),
+            // LinearFloat also reads back raw f16 texels; they are widened to
+            // f32 without clamping at the end.
+            RenderOutputPrecision::SixteenBit | RenderOutputPrecision::LinearFloat => {
+                RenderedPixels::U16(vec![0u16; output_len])
+            }
         };
 
         let start_tile_x = bounds.x / TILE_SIZE;
@@ -3814,6 +3828,20 @@ fn process_and_get_dynamic_image_inner(
         }
         RenderedPixels::U16(mut pixels) => {
             use rayon::prelude::*;
+            if output_precision == RenderOutputPrecision::LinearFloat {
+                // Film hand-off: widen f16 texels to f32 without clamping —
+                // the shader stored the unencoded scene-linear composite.
+                let mut buf = ImageBuffer::<Rgba<f32>, Vec<f32>>::new(out_w, out_h);
+                buf.par_chunks_exact_mut(4)
+                    .zip(pixels.par_chunks_exact(4))
+                    .for_each(|(out, px)| {
+                        for c in 0..4 {
+                            let v = f16::from_bits(px[c]).to_f32();
+                            out[c] = if v.is_finite() { v } else { 0.0 };
+                        }
+                    });
+                return Ok(DynamicImage::ImageRgba32F(buf));
+            }
             pixels.par_iter_mut().for_each(|sample| {
                 let value = f16::from_bits(*sample).to_f32();
                 *sample = if value.is_finite() {

@@ -5,7 +5,7 @@ import { useEditorStore } from '../store/useEditorStore';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { Invokes } from '../components/ui/AppProperties';
-import { INITIAL_ADJUSTMENTS, normalizeLoadedAdjustments } from '../utils/adjustments';
+import { INITIAL_ADJUSTMENTS, getDefaultFilmSimulation, normalizeLoadedAdjustments } from '../utils/adjustments';
 
 export function useImageLoader(cachedEditStateRef: React.RefObject<any>) {
   const selectedImage = useEditorStore((s) => s.selectedImage);
@@ -38,10 +38,14 @@ export function useImageLoader(cachedEditStateRef: React.RefObject<any>) {
           if (!isEffectActive) return;
 
           let initialAdjusts;
+          const filmEnabledByDefault = appSettings?.defaultFilmSimulationEnabled;
           if (metadata.adjustments && !metadata.adjustments.is_null) {
-            initialAdjusts = normalizeLoadedAdjustments(metadata.adjustments);
+            initialAdjusts = normalizeLoadedAdjustments(metadata.adjustments, filmEnabledByDefault);
           } else {
-            initialAdjusts = { ...INITIAL_ADJUSTMENTS };
+            initialAdjusts = {
+              ...INITIAL_ADJUSTMENTS,
+              filmSimulation: getDefaultFilmSimulation(filmEnabledByDefault),
+            };
           }
 
           setEditor({ adjustments: initialAdjusts });
