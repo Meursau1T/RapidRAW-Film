@@ -1,0 +1,13 @@
+make = "PENTAX Corporation"
+model = "PENTAX K10D"
+clean_make = "Pentax"
+clean_model = "K10D"
+#blackpoint = 0
+whitepoint = 4095
+color_pattern = "RGGB"
+active_area = [0, 0, 48, 16]
+crop_area = [8, 8, 56, 24]
+
+[cameras.color_matrix]
+A = [1.1265, -0.4575, 0.0053, -0.7434, 1.5034, 0.2587, -0.0579, 0.0654, 0.9625]
+D65 = [0.9679, -0.2965, -0.0811, -0.8622, 1.6514, 0.2182, -0.0975, 0.0883, 0.9793]

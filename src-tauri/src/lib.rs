@@ -22,7 +22,7 @@ macro_rules! cli_eprintln {
 mod adjustments;
 mod ai;
 mod app;
-mod decode;
+pub mod decode;
 mod effects;
 mod export;
 mod film_render;

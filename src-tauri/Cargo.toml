@@ -36,7 +36,9 @@ spektrafilm-math = { path = "../vendor/spektrafilm-rs/crates/spektrafilm-math" }
 bytemuck = { version = "1.25", features = ["derive"] }
 anyhow = "1.0.104"
 kamadak-exif = "0.6.1"
-rawler = { git = "https://github.com/dnglab/dnglab.git", rev = "e3f7cded75f550efe4432ec99080464952d5bb16" }
+# Vendored rawler (dnglab e3f7cde) with Nikon HE/HE* (JPEG-XS) NEF support
+# via Asteroid11.dll bridge on Windows: see vendor/rawler/src/decompressors/tico.rs
+rawler = { path = "../vendor/rawler" }
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1.25", features = ["v4", "serde"] }
 walkdir = "2.5.0"
