@@ -14,7 +14,7 @@ import Dropdown from '../../ui/Dropdown';
 import Slider, { SliderChangeEvent } from '../../ui/Slider';
 import Switch from '../../ui/Switch';
 import Text from '../../ui/Text';
-import { Invokes } from '../../ui/AppProperties';
+import { Invokes } from '../../../types/invokes';
 import { TextVariants, TextWeights } from '../../../types/typography';
 
 interface ProfileEntry {

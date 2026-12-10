@@ -36,11 +36,12 @@ use spektrafilm_math::image::ImageBuf;
 
 use tauri::Manager;
 
-use crate::app_state::AppState;
-use crate::gpu_processing::DisplayOutput;
-use crate::image_processing::{GpuContext, RenderOutputPrecision};
-use crate::gpu_processing::RenderRequest;
-use crate::render_source::RenderSource;
+use crate::app::state::{AnalyticsConfig, AnalyticsJob, AppState};
+use crate::render::analytics::{AnalyticsFrame, AnalyticsPixels};
+use crate::render::gpu::context::GpuContext;
+use crate::render::gpu::display::DisplayOutput;
+use crate::render::gpu::processor::{RenderOutputPrecision, RenderRequest};
+use crate::render::source::RenderSource;
 
 pub struct FilmEngineState {
     /// GPU backend sharing RapidRAW's device/queue (zero-copy interop).
@@ -290,7 +291,7 @@ fn wb_matrix(request: &RenderRequest) -> [[f32; 3]; 3] {
         g.wb_log_gain_m.exp(),
         g.wb_log_gain_s.exp(),
     ];
-    let to_lms = |m: &crate::image_processing::GpuMat3| -> [[f32; 3]; 3] {
+    let to_lms = |m: &crate::render::uniforms::GpuMat3| -> [[f32; 3]; 3] {
         // GpuMat3 stores columns (col0..col2) with padding.
         [
             [m.col0[0], m.col1[0], m.col2[0]],
@@ -418,19 +419,19 @@ fn image_buf_to_dynamic(img: &ImageBuf, precision: RenderOutputPrecision) -> Dyn
 /// CPU equivalent of `RenderSource`'s GPU transform chain (film mode skips
 /// the effect stages by construction). Uses the pre-computed `SourceTransform`
 /// so lens profiles and crop scaling match the GPU path exactly.
-fn apply_transform_cpu(source: &RenderSource) -> DynamicImage {
-    use crate::image_processing::{
-        apply_coarse_rotation, apply_flip, apply_rotation, crop_rect, downscale_f32_image,
-        warp_image_geometry,
+fn apply_transform_cpu(source: &RenderSource, image: &DynamicImage) -> DynamicImage {
+    use crate::render::geometry::{
+        apply_coarse_rotation, apply_flip, apply_rotation, crop_rect, warp_image_geometry,
     };
+    use crate::render::image_processing::downscale_f32_image;
 
     let transform = &source.transform;
     let mut current = match &transform.warp {
-        Some(warp) => warp_image_geometry(source.image, warp.clone()),
-        None => source.image.clone(),
+        Some(warp) => warp_image_geometry(image, warp.clone()),
+        None => image.clone(),
     };
 
-    let working = transform.working_size((source.image.width(), source.image.height()));
+    let working = transform.working_size((image.width(), image.height()));
     if working != (current.width(), current.height()) {
         current = downscale_f32_image(&current, working.0, working.1);
     }
@@ -447,7 +448,7 @@ fn apply_transform_cpu(source: &RenderSource) -> DynamicImage {
         current = current.crop_imm(x, y, w, h);
     }
 
-    let output = transform.output_size((source.image.width(), source.image.height()));
+    let output = transform.output_size((image.width(), image.height()));
     if output != (current.width(), current.height()) {
         current = downscale_f32_image(&current, output.0, output.1);
     }
@@ -464,16 +465,26 @@ pub fn render_film_frame(
     caller_id: &str,
     output_precision: RenderOutputPrecision,
     display_output: Option<DisplayOutput>,
-    analytics_config: Option<crate::AnalyticsConfig>,
+    analytics_config: Option<AnalyticsConfig>,
     app_handle: Option<&tauri::AppHandle>,
 ) -> Result<DynamicImage, String> {
     let start = std::time::Instant::now();
     let (width, height) = source.size();
 
+    // Film mode warps on the CPU, so it needs the source pixels in memory.
+    // Still-photo renders always hand over a CPU source (GPU-resident pixels
+    // only exist on the video look path, which has no film simulation).
+    let source_image = match &source.pixels {
+        crate::render::source::SourcePixels::Cpu(image) => *image,
+        crate::render::source::SourcePixels::Gpu(_) => {
+            return Err("Film simulation requires CPU source pixels".to_string());
+        }
+    };
+
     // 1. Geometry: mirror the GPU transform chain on CPU (warp → working fit
     //    → frame → output fit), effects excluded — the film engine replaces
     //    the entire adjustment pipeline, including relight/fog/lens-blur.
-    let warped = apply_transform_cpu(source);
+    let warped = apply_transform_cpu(source, source_image);
     if (warped.width(), warped.height()) != (width, height) {
         log::warn!(
             "[{}] film warp dims {:?} != expected {:?}",
@@ -489,7 +500,7 @@ pub fn render_film_frame(
     //     is_raw == 0. This is what makes the classic-edit → 16-bit TIFF →
     //     film-print round trip (one-way workflow) colorimetrically sound.
     let warped = if request.adjustments.global.is_raw_image == 0 {
-        crate::image_processing::apply_srgb_to_linear(warped)
+        crate::render::image_processing::apply_srgb_to_linear(warped)
     } else {
         warped
     };
@@ -542,13 +553,15 @@ pub fn render_film_frame(
     //     through the CPU, so we can feed the analyzer directly.
     if let Some(analytics) = analytics_config {
         let rgba8 = image_buf_to_dynamic(&out, RenderOutputPrecision::EightBit).into_rgba8();
-        let _ = analytics.sender.send(crate::AnalyticsJob {
+        let _ = analytics.sender.send(AnalyticsJob {
             path: analytics.path,
-            frame: crate::image_processing::AnalyticsFrame {
-                data: crate::image_processing::AnalyticsPixels::Owned(rgba8.into_raw()),
+            frame: AnalyticsFrame {
+                data: AnalyticsPixels::Owned(rgba8.into_raw()),
                 width: out.width,
                 height: out.height,
                 row_stride: out.width as usize * 4,
+                peak: 1.0,
+                space: analytics.space,
             },
             compute_waveform: analytics.compute_waveform,
             active_waveform_channel: analytics.active_waveform_channel,
@@ -596,8 +609,14 @@ pub fn render_film_frame(
             );
             let view = tex.create_view(&Default::default());
             let sz = [out.width as f32, out.height as f32];
-            let _ = output; // target/layer currently informational
-            display.show_texture(&context.device, &context.queue, &view, sz, sz);
+            display.show_texture(
+                &context.device,
+                &context.queue,
+                &view,
+                sz,
+                sz,
+                Some(output.content),
+            );
         }
     }
 
@@ -689,19 +708,21 @@ fn create_film_copy_blocking(
     current_edit_adjustments: Option<Value>,
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
-    use crate::export_processing::process_image_for_export_pipeline;
-    use crate::gpu_processing::{get_or_init_gpu_context, RenderOutputPrecision};
+    use crate::export::process_image_for_export_pipeline;
+    use crate::render::gpu::context::get_or_init_gpu_context;
+    use crate::render::options::RenderOptions;
+    use crate::render::source::source_id;
     use exr::prelude::WritableImage as _;
 
     let state = app_handle.state::<AppState>();
-    let (source_path, sidecar_path) = crate::file_management::parse_virtual_path(&path);
+    let (source_path, sidecar_path) = crate::library::sidecars::parse_virtual_path(&path);
     let source_path_str = source_path.to_string_lossy().to_string();
 
     // Prefer the live editor adjustments over the sidecar (same rule as
     // export), then force the classic pipeline: the intermediate must not
     // itself be a film render.
     let mut js_adjustments = current_edit_adjustments
-        .unwrap_or_else(|| crate::exif_processing::load_sidecar(&sidecar_path).adjustments);
+        .unwrap_or_else(|| crate::metadata::sidecar::load_sidecar(&sidecar_path).adjustments);
     if !js_adjustments.is_object() {
         js_adjustments = serde_json::json!({});
     }
@@ -709,10 +730,10 @@ fn create_film_copy_blocking(
         obj.remove("filmSimulation");
         obj.remove("showClipping");
     }
-    crate::adjustment_utils::hydrate_adjustments(&state, &mut js_adjustments);
+    crate::render::adjustment_utils::hydrate_adjustments(&state, &mut js_adjustments);
 
-    let is_raw = crate::formats::is_raw_file(&source_path_str);
-    let settings = crate::app_settings::load_settings(app_handle.clone()).unwrap_or_default();
+    let is_raw = crate::decode::formats::is_raw_file(&source_path_str);
+    let settings = crate::app::settings::load_settings(app_handle.clone()).unwrap_or_default();
 
     // Same source preference as export: reuse the already-decoded editor
     // image when the copy targets the open image.
@@ -722,17 +743,22 @@ fn create_film_copy_blocking(
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .filter(|loaded| {
-            crate::file_management::parse_virtual_path(&loaded.path).0
-                == crate::file_management::parse_virtual_path(&source_path_str).0
+            crate::library::sidecars::parse_virtual_path(&loaded.path).0
+                == crate::library::sidecars::parse_virtual_path(&source_path_str).0
         });
 
-    let base_image: std::borrow::Cow<DynamicImage> = if let Some(loaded) = &loaded_image {
-        crate::image_loader::prepare_base_image_cow(&loaded.image, &loaded.path, &js_adjustments)
-            .map_err(|e| format!("Failed to composite AI patches: {}", e))?
-    } else {
-        let bytes = std::fs::read(&source_path).map_err(|e| e.to_string())?;
-        std::borrow::Cow::Owned(
-            crate::image_loader::load_and_composite(
+    let (base_image, base_scale): (std::borrow::Cow<DynamicImage>, f32) =
+        if let Some(loaded) = &loaded_image {
+            let prepared = crate::decode::image_loader::prepare_base_image(
+                &loaded.image,
+                &loaded.path,
+                &js_adjustments,
+            );
+            let scale = crate::ai::upscale::scale_between(&loaded.image, &prepared);
+            (prepared, scale)
+        } else {
+            let bytes = std::fs::read(&source_path).map_err(|e| e.to_string())?;
+            let (image, scale) = crate::decode::image_loader::load_and_prepare(
                 &bytes,
                 &source_path_str,
                 &js_adjustments,
@@ -740,22 +766,30 @@ fn create_film_copy_blocking(
                 &settings,
                 None,
             )
-            .map_err(|e| format!("Failed to load source image: {}", e))?,
-        )
-    };
+            .map_err(|e| format!("Failed to load source image: {}", e))?;
+            (std::borrow::Cow::Owned(image), scale)
+        };
 
     let context = get_or_init_gpu_context(&state, &app_handle)?;
+    let renders = [(
+        RenderOptions::default(),
+        RenderOutputPrecision::LinearFloat,
+    )];
     let rendered = process_image_for_export_pipeline(
         &source_path_str,
         &base_image,
+        base_scale,
         &js_adjustments,
         &context,
         &state,
         is_raw,
         "film_handoff",
-        &app_handle,
-        RenderOutputPrecision::LinearFloat,
-    )?;
+        &renders,
+        source_id("film_handoff", &source_path_str, &js_adjustments),
+    )?
+    .into_iter()
+    .next()
+    .ok_or_else(|| "Film hand-off produced no image".to_string())?;
 
     let rgba = rendered.to_rgba32f();
     let (width, height) = (rgba.width(), rgba.height());
@@ -783,7 +817,7 @@ fn create_film_copy_blocking(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("image");
-    let target = crate::lut_processing::unique_destination(dir, &format!("{}.film", stem), "exr");
+    let target = crate::adjustments::lut_processing::unique_destination(dir, &format!("{}.film", stem), "exr");
     exr_image
         .write()
         .to_file(&target)
@@ -793,8 +827,8 @@ fn create_film_copy_blocking(
     // into the film chain (the app default already enables film mode for new
     // files; this keeps that contract explicit).
     let target_str = target.to_string_lossy().to_string();
-    let (_, film_sidecar) = crate::file_management::parse_virtual_path(&target_str);
-    crate::exif_processing::update_sidecar(&film_sidecar, &target, |meta| {
+    let (_, film_sidecar) = crate::library::sidecars::parse_virtual_path(&target_str);
+    crate::metadata::sidecar::update_sidecar(&film_sidecar, &target, |meta| {
         meta.adjustments = serde_json::json!({
             "filmSimulation": {
                 "enabled": true,

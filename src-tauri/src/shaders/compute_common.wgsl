@@ -22,6 +22,7 @@ struct Grid {
 
 const KEEP_ZW: u32 = 1u;
 const RGB_MODE: u32 = 2u;
+const GUIDE_CHANNEL: u32 = 4u;
 
 struct Tap {
     p00: vec2<i32>,
@@ -39,7 +40,7 @@ fn smooth_step(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 fn plain_luma(c: vec3<f32>) -> f32 {
-    return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    return dot(c, LUMA_COEFF);
 }
 
 fn relight_luma(c: vec3<f32>) -> f32 {
@@ -141,7 +142,8 @@ fn area_down(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8, 1)
 fn gf_pack(@builtin(global_invocation_id) id: vec3<u32>) {
     if (outside(id)) { return; }
-    let g = textureLoad(t0, id.xy, 0).x;
+    let guide = textureLoad(t0, id.xy, 0);
+    let g = select(guide.x, guide[params.grid.channel], (params.grid.flags & GUIDE_CHANNEL) != 0u);
     let p = textureLoad(t1, id.xy, 0)[params.grid.channel];
     textureStore(out_f32, id.xy, vec4<f32>(g, p, g * g, g * p));
 }
