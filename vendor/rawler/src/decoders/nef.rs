@@ -216,12 +216,9 @@ impl<'a> Decoder for NefDecoder<'a> {
     };
     debug!("TIFF compression flag: {}, NEF compression mode: {:?}", compression, nef_compression);
 
-    // HE/HE* files hold a JPEG-XS (TicoXS) codestream; decoded through the
-    // tico decompressor (Asteroid11.dll bridge on Windows) when available.
+    // HE/HE* files hold a JPEG-XS (TicoRAW) codestream; decoded natively
+    // through the ticoraw crate.
     let tico = matches!(nef_compression, Some(NefCompression::HighEfficency) | Some(NefCompression::HighEfficencyStar));
-    if tico && !crate::decompressors::tico::available() {
-      return Err(decoder_error!("NEF compression {:?} is not supported", nef_compression));
-    }
 
     let offset = fetch_tiff_tag!(raw, TiffCommonTag::StripOffsets).force_usize(0);
     let size = fetch_tiff_tag!(raw, TiffCommonTag::StripByteCounts).force_usize(0);

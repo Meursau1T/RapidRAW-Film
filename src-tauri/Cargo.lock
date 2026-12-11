@@ -5812,6 +5812,7 @@ dependencies = [
  "rustc_version",
  "serde",
  "thiserror 2.0.20",
+ "ticoraw",
  "toml 0.8.2",
  "uuid",
  "weezl",
@@ -7605,6 +7606,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "ticoraw"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75089ed2045e3ac05c14c9f63567c2e2c7ca945c04931c275e848e5c3da6a1c9"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]
